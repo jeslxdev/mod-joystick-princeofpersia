@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#define G "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Prince of Persia The Sands of Time"
+#define G "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Prince of Persia The Sands of Time\\"
 #define U(a) (*(DWORD*)(a))
 #define TC __attribute__((thiscall))
 static int fails,moves,downs,ups,escs;static HWND wnd;
@@ -33,7 +33,7 @@ static HWND fgw;static HWND WINAPI fg(void){return fgw;}
 static HRESULT WINAPI noData(IDirectInputDevice8A*t,DWORD c,LPDIDEVICEOBJECTDATA d,LPDWORD n,DWORD f){*n=0;return DI_OK;} static HRESULT WINAPI okDev(IDirectInputDevice8A*t){return DI_OK;}
 static void mute(void*wrap,int i){static IDirectInputDevice8AVtbl vt[2];IDirectInputDevice8A*real=((IDirectInputDevice8A**)wrap)[2];vt[i]=*real->lpVtbl;vt[i].GetDeviceData=noData;vt[i].Poll=okDev;vt[i].Acquire=okDev;real->lpVtbl=&vt[i];}
 static int child(void){
- BYTE*b=(BYTE*)0x400000;char exe[MAX_PATH];const char*dir=getenv("POPDIR");snprintf(exe,MAX_PATH,"%s\\POP.EXE",dir?dir:G);FILE*f=fopen(exe,"rb");if(!f||VirtualAlloc(b,0x739000,MEM_COMMIT,PAGE_EXECUTE_READWRITE)!=b){printf("mapa falhou %lu\n",GetLastError());return 90;}
+ BYTE*b=(BYTE*)0x400000;FILE*f=fopen(G"POP.EXE","rb");if(!f||VirtualAlloc(b,0x739000,MEM_COMMIT,PAGE_EXECUTE_READWRITE)!=b){printf("mapa falhou %lu\n",GetLastError());return 90;}
  fread(b,1,0x1000,f);IMAGE_NT_HEADERS32*nt=(void*)(b+((IMAGE_DOS_HEADER*)b)->e_lfanew);IMAGE_SECTION_HEADER*s=IMAGE_FIRST_SECTION(nt);
  for(int i=0;i<nt->FileHeader.NumberOfSections;i++){fseek(f,s[i].PointerToRawData,0);fread(b+s[i].VirtualAddress,1,s[i].SizeOfRawData,f);}fclose(f);
  IMAGE_IMPORT_DESCRIPTOR*d=(void*)(b+nt->OptionalHeader.DataDirectory[1].VirtualAddress);
@@ -41,7 +41,8 @@ static int child(void){
  jmp(0x7260f0,xmalloc);jmp(0x727512,xfree);jmp(0x726cc6,xfree);jmp(0x41ad60,xlog);jmp(0x401070,xtime);jmp(0x667ac0,xnop);jmp(0x717040,onMove);jmp(0x712500,onDown);jmp(0x712560,onDown);jmp(0x712530,onUp);jmp(0x7124c0,onKey);jmp(0x7124e0,onKeyUp);jmp(0x4182d0,region);
  WNDCLASSA wc={0};wc.lpfnWndProc=wp;wc.lpszClassName="PopTeste";RegisterClassA(&wc);wnd=CreateWindowA("PopTeste","Teste PopXboxPad",WS_OVERLAPPEDWINDOW,50,50,300,100,0,0,0,0);
  pad("0 0 0 0 0 0 0");
- HMODULE m=LoadLibraryA(".\\dinput8.dll");IDirectInput8A*di=0;HRESULT(WINAPI*C)(HINSTANCE,DWORD,REFIID,void**,IUnknown*)=(void*)GetProcAddress(m,"DirectInput8Create");
+ /* o processo se apresenta como o POP.EXE enquanto a DLL confere o executavel */
+ void**peb=(void**)(__readfsdword(0x30)+8);void*base=*peb;*peb=(void*)0x400000;HMODULE m=LoadLibraryA(".\\dinput8.dll");*peb=base;IDirectInput8A*di=0;HRESULT(WINAPI*C)(HINSTANCE,DWORD,REFIID,void**,IUnknown*)=(void*)GetProcAddress(m,"DirectInput8Create");
  HINSTANCE self=GetModuleHandleA(0);OK(C(self,0x800,&IID_IDirectInput8A,(void**)&di,0)==0,"DirectInput8Create");
  #define PUMP for(MSG q;PeekMessageA(&q,0,0,0,1);)DispatchMessageA(&q)
  OK(patch(m,"user32","GetForegroundWindow",fg)>0,"foco simulado");fgw=wnd;

@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "mod.h"
 
 #define PAD_VIDPID MAKELONG(0x044F, 0xB303)
 
@@ -53,11 +54,12 @@ static struct { const char *key; DWORD src; const char *def; int btn; } g_map[] 
 };
 
 static HMODULE g_self, g_real;
-static char g_dir[MAX_PATH], g_ini[MAX_PATH], g_xinputPath[MAX_PATH];
+static char g_dir[MAX_PATH], g_xinputPath[MAX_PATH];
+char g_ini[MAX_PATH];
 static int g_active = 1, g_others, g_log, g_invX, g_invY, g_trigger;
 static double g_dzL, g_dzR, g_sensMove, g_sensCam, g_cursorSpeed;
 
-static void logf_(const char *fmt, ...)
+void logf_(const char *fmt, ...)
 {
     char path[MAX_PATH + 32], line[512];
     va_list ap; FILE *f;
@@ -67,7 +69,7 @@ static void logf_(const char *fmt, ...)
     if ((f = fopen(path, "a"))) { fprintf(f, "[%lu] %s\n", GetTickCount(), line); fclose(f); }
 }
 
-static int iniInt(const char *sec, const char *key, int def, int lo, int hi)
+int iniInt(const char *sec, const char *key, int def, int lo, int hi)
 {
     int v = (int)GetPrivateProfileIntA(sec, key, def, g_ini);
     return v < lo ? lo : v > hi ? hi : v;
@@ -118,6 +120,8 @@ static void loadConfig(void)
 typedef DWORD (WINAPI *XIGetState)(DWORD, XINPUT_STATE *);
 static XIGetState g_xi;
 static int g_slot = -1;
+static volatile DWORD g_padTick, g_kbdTick;     /* ultimo uso de cada um, em g_ticks */
+static volatile DWORD g_ticks;
 
 static void loadXInput(void)
 {
@@ -147,7 +151,7 @@ static BOOL readPad(XINPUT_GAMEPAD *out)
     if (!g_xi) return FALSE;
     if (g_slot >= 0) {
         ok = g_xi(g_slot, &st) == ERROR_SUCCESS;
-        if (ok && padBusy(&st.Gamepad)) { lastUse = now; *out = st.Gamepad; return TRUE; }
+        if (ok && padBusy(&st.Gamepad)) { g_padTick = ++g_ticks; lastUse = now; *out = st.Gamepad; return TRUE; }
         if (!ok) {
             logf_("controle desconectado (slot %d)", g_slot);
             present &= ~(1u << g_slot); g_slot = -1; scanned = FALSE;
@@ -164,7 +168,7 @@ static BOOL readPad(XINPUT_GAMEPAD *out)
         if ((int)i == g_slot || !(present & (1u << i))) continue;
         if (g_xi(i, &other) != ERROR_SUCCESS) { present &= ~(1u << i); continue; }
         if (ok && !padBusy(&other.Gamepad)) continue;
-        g_slot = (int)i; st = other; ok = TRUE; lastUse = now;
+        g_slot = (int)i; st = other; ok = TRUE; lastUse = now; g_padTick = ++g_ticks;
         logf_("controle em uso: slot %d", g_slot);
         if (padBusy(&st.Gamepad)) break;
     }
@@ -207,7 +211,7 @@ static BOOL gameHasFocus(void)
 #define POP_CAPTURING   0x0080D0C4u   /* byte: esperando tecla na tela de controles */
 #define POP_ACTIONS     46            /* cada acao: 3 pares {dispositivo, controle} */
 
-static BOOL knownExe(void)
+BOOL knownExe(void)
 {
     static int known = -1;
     if (known < 0) {
@@ -271,6 +275,22 @@ static void ensureBindings(void)
     }
     logf_("perfil sem controle: mapeamento padrao aplicado");
 }
+
+/* Icone do botao fisico que hoje executa a acao, seguindo a tabela do jogo e o ini. */
+int actionIcon(int action)
+{
+    BYTE *in = (BYTE *)POP_INPUT, *slot, **joy; int k, n; size_t i;
+    if (!knownExe() || !in[8] || !(slot = *(BYTE **)(in + 0x2C)) || !(joy = *(BYTE ***)(in + 0x20))) return -1;
+    n = (int)(*(BYTE ***)(in + 0x24) - joy);
+    for (slot += action * 6, k = 0; k < 3; k++, slot += 2) {
+        if (slot[0] < 2 || slot[0] - 2 >= n || *(DWORD *)(joy[slot[0] - 2] + 0xB0) != (DWORD)PAD_VIDPID) continue;
+        if (slot[1] >= 0x20 && slot[1] <= 0x23) return IC_MOVE;
+        if (slot[1] >= 0x2A && slot[1] <= 0x2D) return IC_CAM;
+        for (i = 0; i < ARRAYSIZE(g_map); i++) if (g_map[i].btn == slot[1]) return (int)i;
+    }
+    return -1;
+}
+BOOL padInUse(void) { return g_slot >= 0 && (LONG)(g_padTick - g_kbdTick) >= 0; }
 
 static void fillState(DIJOYSTATE *js)
 {
@@ -492,6 +512,8 @@ static HRESULT WINAPI M_GetDeviceData(DEV, DWORD cb, LPDIDEVICEOBJECTDATA d, LPD
     if (!n) return E_POINTER;
     cap = *n;
     hr = MR(GetDeviceData)(M(), cb, d, n, fl);
+    if (SUCCEEDED(hr) && d && cb == sizeof *d)
+        for (i = 0; i < *n; i++) if (d[i].dwOfs >= 12) g_kbdTick = ++g_ticks;      /* botoes; so mover nao conta */
     if (FAILED(hr) || !d || cb != sizeof *d || (fl & DIGDD_PEEK) || cap < 4 || *n > cap - 4) return hr;
     memset(ev, 0, sizeof ev);
     k = menuEvents(((Wrap *)self)->wnd, ev);
@@ -504,6 +526,7 @@ static HRESULT WINAPI K_GetDeviceData(DEV, DWORD cb, LPDIDEVICEOBJECTDATA d, LPD
     if (!n) return E_POINTER;
     cap = *n;
     hr = MR(GetDeviceData)(M(), cb, d, n, fl);
+    if (SUCCEEDED(hr) && d && *n) g_kbdTick = ++g_ticks;
     if (FAILED(hr) || !d || cb != sizeof *d || (fl & DIGDD_PEEK) || cap < 2 || *n > cap - 2) return hr;
     if (escPressed())
         for (i = 0; i < 2; i++) {       /* aperta e solta */
@@ -659,6 +682,10 @@ HRESULT WINAPI DllUnregisterServer(void) { return S_OK; }
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 {
-    if (why == DLL_PROCESS_ATTACH) { g_self = h; DisableThreadLibraryCalls(h); }
+    if (why == DLL_PROCESS_ATTACH) {
+        g_self = h; DisableThreadLibraryCalls(h);
+        loadConfig();
+        if (g_active) { textInstall(); videoInstall(); }    /* o jogo ainda nao comecou a rodar */
+    }
     return TRUE;
 }
